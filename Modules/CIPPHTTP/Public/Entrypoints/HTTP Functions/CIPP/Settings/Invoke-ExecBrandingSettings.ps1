@@ -56,6 +56,7 @@ Function Invoke-ExecBrandingSettings {
 
     try {
         $Table = Get-CIPPTable -TableName Config
+        $FontTable = Get-CIPPTable -TableName 'ReportFonts'
         $Filter = "PartitionKey eq 'BrandingSettings'"
         $BrandingConfig = Get-CIPPAzDataTableEntity @Table -Filter $Filter | Where-Object { $_.RowKey -eq 'BrandingSettings' }
 
@@ -122,7 +123,7 @@ Function Invoke-ExecBrandingSettings {
                     Write-LogMessage -API $APIName -tenant 'Global' -headers $Request.Headers -message "Uploaded branding $Kind image $($Added.id)" -Sev 'Info'
                     $Added
                 } catch {
-                    $StatusCode = [HttpStatusCode]::BadRequest
+                    $StatusCode = [HttpStatusCode]::InternalServerError
                     "Error: $($_.Exception.Message)"
                 }
             }
@@ -240,6 +241,46 @@ Function Invoke-ExecBrandingSettings {
                     }
                 }
 
+                # Which of the tenant's names a report prints: alias (the name CIPP shows), name (the
+                # Microsoft 365 organisation name) or domain (the default domain).
+                if (-not $ErrorMessage -and $Request.Body.PSObject.Properties.Name -contains 'tenantLabel') {
+                    $TenantLabel = "$($Request.Body.tenantLabel)"
+                    if (@('alias', 'name', 'domain') -notcontains $TenantLabel) {
+                        $StatusCode = [HttpStatusCode]::BadRequest
+                        $ErrorMessage = 'Error: tenantLabel must be alias, name or domain.'
+                    } else {
+                        $BrandingConfig | Add-Member -MemberType NoteProperty -Name 'tenantLabel' -Value $TenantLabel -Force
+                        $Updated = $true
+                    }
+                }
+
+                # The date pattern reports print, e.g. 'D MMMM YYYY', 'MMMM D, YYYY', 'YYYY-MM-DD' or 'DD.MM.YYYY'.
+                if (-not $ErrorMessage -and $Request.Body.PSObject.Properties.Name -contains 'dateFormat') {
+                    $DateFormat = "$($Request.Body.dateFormat)".Trim()
+                    if ((Get-CippReportDateFormat -Branding @{ dateFormat = $DateFormat }) -cne $DateFormat) {
+                        $StatusCode = [HttpStatusCode]::BadRequest
+                        $ErrorMessage = 'Error: dateFormat must be a date pattern of day, month and year, for example D MMMM YYYY or YYYY-MM-DD.'
+                    } else {
+                        $BrandingConfig | Add-Member -MemberType NoteProperty -Name 'dateFormat' -Value $DateFormat -Force
+                        $Updated = $true
+                    }
+                }
+
+                # Uploaded font families for report headings and body text, by id. Empty uses the built-in Helvetica.
+                $RequestedFonts = @{ headingFontId = $Request.Body.headingFontId; bodyFontId = $Request.Body.bodyFontId }
+                foreach ($FontField in $RequestedFonts.Keys) {
+                    if ($ErrorMessage -or $Request.Body.PSObject.Properties.Name -notcontains $FontField) { continue }
+                    $FontId = "$($RequestedFonts[$FontField])".Trim()
+                    $Family = if ([guid]::TryParse($FontId, [ref][guid]::Empty)) { Get-CIPPAzDataTableEntity @FontTable -Filter "PartitionKey eq 'ReportFont' and RowKey eq '$FontId'" }
+                    if ($FontId -and -not $Family) {
+                        $StatusCode = [HttpStatusCode]::BadRequest
+                        $ErrorMessage = "Error: $FontField was not found."
+                    } else {
+                        $BrandingConfig | Add-Member -MemberType NoteProperty -Name $FontField -Value $FontId -Force
+                        $Updated = $true
+                    }
+                }
+
                 # Show the branded footer text on report pages.
                 if (-not $ErrorMessage -and $Request.Body.PSObject.Properties.Name -contains 'showFooter') {
                     $BrandingConfig | Add-Member -MemberType NoteProperty -Name 'showFooter' -Value ([bool]$Request.Body.showFooter) -Force
@@ -310,6 +351,11 @@ Function Invoke-ExecBrandingSettings {
                 # Draw the watermark on report pages.
                 if (-not $ErrorMessage -and $Request.Body.PSObject.Properties.Name -contains 'watermarkEnabled') {
                     $BrandingConfig | Add-Member -MemberType NoteProperty -Name 'watermarkEnabled' -Value ([bool]$Request.Body.watermarkEnabled) -Force
+                    $Updated = $true
+                }
+
+                if (-not $ErrorMessage -and $Request.Body.PSObject.Properties.Name -contains 'coverFade') {
+                    $BrandingConfig | Add-Member -MemberType NoteProperty -Name 'coverFade' -Value ([bool]$Request.Body.coverFade) -Force
                     $Updated = $true
                 }
 
@@ -432,11 +478,39 @@ Function Invoke-ExecBrandingSettings {
                     watermarkEnabled = $false
                     reportDefaults   = '{}'
                 roleColours      = '{}'
+                    headingFontId    = ''
+                    bodyFontId       = ''
                 }
 
                 Add-CIPPAzDataTableEntity @Table -Entity $DefaultConfig -Force | Out-Null
                 Write-LogMessage -API $APIName -tenant 'Global' -headers $Request.Headers -message 'Reset branding settings to defaults' -Sev 'Info'
                 'Successfully reset branding settings to defaults'
+            }
+            'RenameImage' {
+                # A name for a gallery image, so it can be picked by name where the image is offered
+                # elsewhere: the report builder lists uploaded covers as Infographic page backgrounds.
+                $Kind = "$($Request.Body.kind)".ToLowerInvariant()
+                $ImageId = "$($Request.Body.id)".Trim()
+                $ImageName = "$($Request.Body.name)".Trim()
+                if (-not $ImageId) {
+                    $StatusCode = [HttpStatusCode]::BadRequest
+                    'Error: id is required.'
+                    break
+                }
+                if ($ImageName.Length -gt 64) {
+                    $StatusCode = [HttpStatusCode]::BadRequest
+                    'Error: Image name must be 64 characters or fewer.'
+                    break
+                }
+                $PartitionKey = switch ($Kind) { 'logo' { 'logo' } 'cover' { 'brandingCover' } default { $null } }
+                if (-not $PartitionKey) {
+                    $StatusCode = [HttpStatusCode]::BadRequest
+                    'Error: kind must be logo or cover.'
+                    break
+                }
+                Set-CIPPImageName -PartitionKey $PartitionKey -Id $ImageId -Name $ImageName
+                Write-LogMessage -API $APIName -tenant 'Global' -headers $Request.Headers -message "Named branding $Kind image $ImageId '$ImageName'" -Sev 'Info'
+                'Successfully named image'
             }
             'ListPresets' {
                 Get-CIPPBrandingPreset
@@ -513,6 +587,54 @@ Function Invoke-ExecBrandingSettings {
                     break
                 }
 
+                # Which of the tenant's names the preset's reports print; see the Set action.
+                $PresetTenantLabel = if ($Request.Body.tenantLabel) { "$($Request.Body.tenantLabel)" } else { 'alias' }
+                if (@('alias', 'name', 'domain') -notcontains $PresetTenantLabel) {
+                    $StatusCode = [HttpStatusCode]::BadRequest
+                    'Error: tenantLabel must be alias, name or domain.'
+                    break
+                }
+
+                # How the preset's reports print dates; see the Set action.
+                $PresetDateFormat = if ($Request.Body.dateFormat) { "$($Request.Body.dateFormat)".Trim() } else { 'D MMMM YYYY' }
+                if ((Get-CippReportDateFormat -Branding @{ dateFormat = $PresetDateFormat }) -cne $PresetDateFormat) {
+                    $StatusCode = [HttpStatusCode]::BadRequest
+                    'Error: dateFormat must be a date pattern of day, month and year, for example D MMMM YYYY or YYYY-MM-DD.'
+                    break
+                }
+
+                # The preset's heading and body font families; see the Set action.
+                $PresetFonts = @{ headingFontId = "$($Request.Body.headingFontId)".Trim(); bodyFontId = "$($Request.Body.bodyFontId)".Trim() }
+                $UnknownFontField = $null
+                foreach ($FontField in $PresetFonts.Keys) {
+                    $FontId = $PresetFonts[$FontField]
+                    if (-not $FontId) { continue }
+                    $Family = if ([guid]::TryParse($FontId, [ref][guid]::Empty)) { Get-CIPPAzDataTableEntity @FontTable -Filter "PartitionKey eq 'ReportFont' and RowKey eq '$FontId'" }
+                    if (-not $Family) { $UnknownFontField = $FontField }
+                }
+                if ($UnknownFontField) {
+                    $StatusCode = [HttpStatusCode]::BadRequest
+                    "Error: $UnknownFontField was not found."
+                    break
+                }
+
+                $PresetRoles = '{}'
+                if ($Request.Body.roleColours) {
+                    $PresetRoles = if ($Request.Body.roleColours -is [string]) { "$($Request.Body.roleColours)" } else { ConvertTo-Json -InputObject $Request.Body.roleColours -Depth 5 -Compress }
+                    $ParsedPresetRoles = try { ConvertFrom-Json -InputObject $PresetRoles -ErrorAction Stop } catch { $null }
+                    if ($ParsedPresetRoles -isnot [pscustomobject]) {
+                        $StatusCode = [HttpStatusCode]::BadRequest
+                        'Error: roleColours must be an object mapping colour roles to hex values.'
+                        break
+                    }
+                    $InvalidRole = $ParsedPresetRoles.PSObject.Properties.Where({ "$($_.Value)" -ne '' -and "$($_.Value)" -notmatch '^#[0-9A-Fa-f]{6}$' }, 'First')[0]
+                    if ($InvalidRole) {
+                        $StatusCode = [HttpStatusCode]::BadRequest
+                        "Error: Invalid color format for $($InvalidRole.Name). Please use hex format (e.g., #006666)"
+                        break
+                    }
+                }
+
                 $PresetId = if ($Request.Body.id) { "$($Request.Body.id)" } else { (New-Guid).Guid }
 
                 Add-CIPPAzDataTableEntity @Table -Force -Entity @{
@@ -530,6 +652,12 @@ Function Invoke-ExecBrandingSettings {
                     showPageNumbers  = [bool]$Request.Body.showPageNumbers
                     watermarkText    = $PresetWatermark
                     watermarkEnabled = [bool]$Request.Body.watermarkEnabled
+                    coverFade        = $Request.Body.coverFade -ne $false
+                    tenantLabel      = $PresetTenantLabel
+                    dateFormat       = $PresetDateFormat
+                    roleColours      = $PresetRoles
+                    headingFontId    = $PresetFonts.headingFontId
+                    bodyFontId       = $PresetFonts.bodyFontId
                 } | Out-Null
 
                 Write-LogMessage -API $APIName -tenant 'Global' -headers $Request.Headers -message "Saved branding preset '$PresetName'" -Sev 'Info'

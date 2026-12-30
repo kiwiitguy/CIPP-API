@@ -17,7 +17,7 @@ function Invoke-CIPPStandardNudgeMFA {
         EXECUTIVETEXT
             Prompts employees to set up multi-factor authentication during login, gradually improving the organization's security posture by encouraging adoption of stronger authentication methods. This helps achieve better security compliance without forcing immediate mandatory changes.
         ADDEDCOMPONENT
-            {"type":"autoComplete","multiple":false,"creatable":false,"label":"Registration campaign state","name":"standards.NudgeMFA.state","options":[{"label":"Enabled","value":"enabled"},{"label":"Disabled","value":"disabled"}]}
+            {"type":"autoComplete","multiple":false,"creatable":false,"label":"Registration campaign state","name":"standards.NudgeMFA.state","options":[{"label":"Enabled","value":"enabled"},{"label":"Disabled","value":"disabled"},{"label":"Microsoft managed","value":"default"}]}
             {"type":"autoComplete","multiple":false,"creatable":false,"required":false,"label":"Authentication method to nudge users to register (default is Microsoft Authenticator)","name":"standards.NudgeMFA.targetedAuthenticationMethod","options":[{"label":"Microsoft Authenticator","value":"microsoftAuthenticator"},{"label":"Passkey (FIDO2)","value":"fido2"}],"condition":{"field":"standards.NudgeMFA.state","compareType":"valueEq","compareValue":"enabled"}}
             {"type":"number","name":"standards.NudgeMFA.snoozeDurationInDays","label":"Number of days to allow users to skip registering Authenticator (0-14, default is 1)","defaultValue":1,"validators":{"min":{"value":0,"message":"Minimum value is 0"},"max":{"value":14,"message":"Maximum value is 14"}}}
             {"type":"switch","name":"standards.NudgeMFA.enforceRegistrationAfterAllowedSnoozes","label":"Limited number of snoozes (require registration after 3 snoozes)","defaultValue":true,"condition":{"field":"standards.NudgeMFA.state","compareType":"valueEq","compareValue":"enabled"}}
@@ -57,6 +57,8 @@ function Invoke-CIPPStandardNudgeMFA {
                     $EscapedName = $Entry -replace "'", "''"
                     $GroupFilter = [System.Uri]::EscapeDataString("startsWith(displayName,'$EscapedName')")
                     $MatchedGroups = @(New-GraphGetRequest -uri "https://graph.microsoft.com/beta/groups?`$select=id,displayName&`$filter=$GroupFilter" -tenantid $TenantFilter)
+                    $ExactGroups = $MatchedGroups.Where({ $_.displayName -eq $Entry })
+                    if ($ExactGroups.Count -gt 0) { $MatchedGroups = @($ExactGroups) }
                     if ($MatchedGroups.Count -gt 0) {
                         foreach ($Group in $MatchedGroups) { $Resolved.Add(@{ id = $Group.id; targetType = 'group' }) }
                         if ($MatchedGroups.Count -gt 1) {
@@ -89,6 +91,11 @@ function Invoke-CIPPStandardNudgeMFA {
 
     $SnoozeDuration = [int]($Settings.snoozeDurationInDays ?? 1)
     $EnforceAfterSnoozes = if ($null -eq $Settings.enforceRegistrationAfterAllowedSnoozes) { $true } else { [bool]$Settings.enforceRegistrationAfterAllowedSnoozes }
+    # Microsoft managed: Graph forces its own snooze settings, so grade against what the tenant holds
+    if ($State -eq 'default') {
+        $SnoozeDuration = [int]$CurrentCampaign.snoozeDurationInDays
+        $EnforceAfterSnoozes = [bool]$CurrentCampaign.enforceRegistrationAfterAllowedSnoozes
+    }
     # Fall back to the method already targeted in the tenant so existing templates keep their current campaign type
     $TargetedMethod = $Settings.targetedAuthenticationMethod.value ?? $Settings.targetedAuthenticationMethod ?? (@($CurrentCampaign.includeTargets).targetedAuthenticationMethod | Select-Object -First 1) ?? 'microsoftAuthenticator'
 
@@ -97,8 +104,9 @@ function Invoke-CIPPStandardNudgeMFA {
     # deliberate: NudgeMFA predates these fields and existing deployments would otherwise have their
     # portal-configured targeting overwritten to all_users on the next run. Use the literal 'AllUsers'
     # entry to target everyone explicitly.
-    $IncludeEntries = @(([string]($Settings.includeTargets ?? '')) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    $ExcludeEntries = @(([string]($Settings.excludeTargets ?? '')) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    # A list variable expands to an array, so split each element rather than casting the array to one string
+    $IncludeEntries = @(@($Settings.includeTargets) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $ExcludeEntries = @(@($Settings.excludeTargets) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
     # $Remediation*Targets are passed to Set-CIPPRegistrationCampaign ($null = keep current targets);
     # $Desired*Targets are the fully resolved lists used for the compliance comparison below.
@@ -204,6 +212,5 @@ function Invoke-CIPPStandardNudgeMFA {
             excludeTargets                         = $DesiredExcludeTargets
         }
         Set-CIPPStandardsCompareField -FieldName 'standards.NudgeMFA' -CurrentValue $CurrentValue -ExpectedValue $ExpectedValue -TenantFilter $Tenant
-        Add-CIPPBPAField -FieldName 'NudgeMFA' -FieldValue $StateIsCorrect -StoreAs bool -Tenant $Tenant
     }
 }

@@ -50,6 +50,13 @@ function Get-CIPPIntunePolicyListDefinitions {
             PolicyTypeName = 'Quality Update'
         }
         [PSCustomObject]@{
+            Id             = 'hardwareConfigurations'
+            CacheType      = 'IntuneHardwareConfigurations'
+            GraphUri       = '/deviceManagement/hardwareConfigurations?$expand=assignments&$top=200'
+            CacheUri       = '/deviceManagement/hardwareConfigurations?$expand=assignments&$top=200'
+            PolicyTypeName = 'BIOS Configuration'
+        }
+        [PSCustomObject]@{
             Id             = 'GroupPolicyConfigurations'
             CacheType      = 'IntuneGroupPolicyConfigurations'
             GraphUri       = '/deviceManagement/groupPolicyConfigurations?$expand=assignments&$top=1000'
@@ -79,11 +86,12 @@ function Get-CIPPIntunePolicyListDefinitions {
             FetchDeviceStatuses = $true
         }
         [PSCustomObject]@{
-            Id             = 'Intents'
-            CacheType      = 'IntuneIntents'
-            GraphUri       = '/deviceManagement/intents?$top=1000'
-            CacheUri       = '/deviceManagement/intents?$top=1000'
-            PolicyTypeName = 'Endpoint Security'
+            Id               = 'Intents'
+            CacheType        = 'IntuneIntents'
+            GraphUri         = '/deviceManagement/intents?$top=1000'
+            CacheUri         = '/deviceManagement/intents?$top=1000'
+            PolicyTypeName   = 'Endpoint Security'
+            FetchAssignments = $true
         }
         [PSCustomObject]@{
             Id               = 'ManagedAppPolicies'

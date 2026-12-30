@@ -38,10 +38,11 @@ function Get-CIPPAlertNewShadowAITool {
         $SanctionedTools = @{}
         try {
             $SanctionTable = Get-CIPPTable -TableName 'ShadowAIConfig'
-            $EscapedTenant = $TenantFilter -replace "'", "''"
-            foreach ($Row in @(Get-CIPPAzDataTableEntity @SanctionTable -Filter "PartitionKey eq '$EscapedTenant'")) {
-                $ToolName = if ($Row.Tool) { $Row.Tool } else { $Row.RowKey }
-                if ($ToolName) { $SanctionedTools[$ToolName.ToLower()] = $true }
+            foreach ($Key in (Get-CIPPTenantPartitionKey -TenantFilter $TenantFilter).All) {
+                foreach ($Row in @(Get-CIPPAzDataTableEntity @SanctionTable -Filter "PartitionKey eq '$($Key -replace "'", "''")'")) {
+                    $ToolName = if ($Row.Tool) { $Row.Tool } else { $Row.RowKey }
+                    if ($ToolName) { $SanctionedTools[$ToolName.ToLower()] = $true }
+                }
             }
         } catch {
             Write-Information "Could not load sanctioned AI tools for $($TenantFilter): $($_.Exception.Message)"
@@ -117,7 +118,7 @@ function Get-CIPPAlertNewShadowAITool {
         Add-CIPPAzDataTableEntity @DeltaTable -Entity $DeltaEntity -Force
 
         # First run establishes the baseline without alerting.
-        if (-not $PreviousRow) { return }
+        if (-not $PreviousRow) { $NewToolNames = @() }
 
         # Optionally skip tools that are marked as sanctioned for this tenant.
         if ($InputValue -eq $true) {
@@ -139,8 +140,8 @@ function Get-CIPPAlertNewShadowAITool {
                     'Tenant'       = $TenantFilter
                 }
             }
-            Write-AlertTrace -cmdletName $MyInvocation.MyCommand -tenantFilter $TenantFilter -data $AlertData
         }
+        Write-AlertTrace -cmdletName $MyInvocation.MyCommand -tenantFilter $TenantFilter -data $AlertData
     } catch {
         $ErrorMessage = Get-CippException -Exception $_
         Write-LogMessage -API 'Alerts' -tenant $TenantFilter -message "Could not check for new Shadow AI tools for $($TenantFilter): $($ErrorMessage.NormalizedError)" -sev Error -LogData $ErrorMessage
